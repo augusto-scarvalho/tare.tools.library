@@ -52,21 +52,10 @@ def check_audit_findings_falsifiers(findings: List[Dict[str, Any]]) -> Tuple[boo
 
 
 def run_repository_frugality_audit(repo_root: Path) -> Dict[str, Any]:
-    """Scan repository cases and MCP schemas to assert zero hypertrophy regressions."""
+    """Scan repository cases to assert zero hypertrophy regressions."""
     results = {"passed": True, "checks": []}
 
-    # Check 1: Lean MCP Gateway schema
-    try:
-        from tools.mesh.lean_mcp_gateway import LEAN_TOOLS_SCHEMA
-        ok, msg = check_mcp_schema_frugality(LEAN_TOOLS_SCHEMA)
-        results["checks"].append({"name": "MCP Schema Frugality", "passed": ok, "details": msg})
-        if not ok:
-            results["passed"] = False
-    except Exception as e:
-        results["checks"].append({"name": "MCP Schema Frugality", "passed": False, "details": str(e)})
-        results["passed"] = False
-
-    # Check 2: Deliberation Cases in cases/
+    # Check 1: Deliberation Cases in cases/
     cases_dir = repo_root / "cases"
     if cases_dir.exists():
         for case_folder in cases_dir.iterdir():

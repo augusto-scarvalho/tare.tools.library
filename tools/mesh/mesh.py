@@ -208,15 +208,28 @@ class MeshClient:
         host = self._host(target_node)
         allowed_exts = {".md", ".py", ".json", ".yml", ".yaml", ".txt", ".toml", ".sh", ".rst", ".html", ".css", ".js", ".ts"}
         ignored_parts = {".git", "__pycache__", ".pytest_cache", "site", "_site", ".venv", "venv", ".idea", ".vscode", "source-bundles", "_archives", ".private", ".internal", ".reconciliation", ".credentials", ".secrets", ".ssh", ".aws"}
-        receiver = "import io,sys,zipfile; from pathlib import Path; "
-        receiver += (f"root=Path({self.remote_root!r}).expanduser()" if self.remote_root else
-                     "root=Path.home()/'src'/'tare.tools.library'")
-        receiver += "; root.mkdir(parents=True,exist_ok=True); zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).extractall(root)"
+        receiver = (
+            "import io,stat,sys,zipfile\nfrom pathlib import Path\n"
+            + (f"root=Path({self.remote_root!r}).expanduser().resolve()\n" if self.remote_root else
+               "root=(Path.home()/'src'/'tare.tools.library').resolve()\n")
+            + "root.mkdir(parents=True,exist_ok=True)\n"
+            + "zf=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))\n"
+            + "for info in zf.infolist():\n"
+            + "    p=Path(info.filename)\n"
+            + "    if p.is_absolute() or '..' in p.parts or '\\\\' in info.filename or ':' in info.filename or stat.S_ISLNK(info.external_attr>>16):\n"
+            + "        raise ValueError(f'unsafe archive member: {info.filename}')\n"
+            + "    target=(root/p).resolve()\n"
+            + "    if target!=root and root not in target.parents:\n"
+            + "        raise ValueError(f'archive member escapes root: {info.filename}')\n"
+            + "zf.extractall(root)"
+        )
         remote_cmd = "python3 -c " + shlex.quote(receiver)
         try:
             with tempfile.TemporaryFile() as archive:
                 with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as zf:
                     for file in root.rglob("*"):
+                        if file.is_symlink():
+                            continue
                         relative = file.relative_to(root)
                         if any(part in ignored_parts for part in relative.parts) or file.suffix.lower() not in allowed_exts:
                             continue
@@ -250,8 +263,11 @@ class MeshClient:
             time.sleep(2)
             return self.daemon("status", node=node)
         elif action == "stop":
-            cmd = "pkill -f llama-server"
-            self.exec(cmd, node=node, stream=False)
+            cmd = os.environ.get("TARE_MESH_DAEMON_STOP")
+            if not cmd:
+                return {"error": "Set TARE_MESH_DAEMON_STOP to an explicit stop command (e.g. systemctl or PID-targeted stop); broad pkill is disabled."}
+            if self.exec(cmd, node=node, stream=False):
+                return {"error": "The inference server stop command failed."}
             return {"status": "STOPPED"}
         return {"error": f"Unknown daemon action '{action}'"}
 
