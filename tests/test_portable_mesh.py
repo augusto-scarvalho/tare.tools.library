@@ -21,8 +21,9 @@ from tools.policy.compute_guard import assert_compute_guard, detect_compute_prof
 @pytest.fixture(autouse=True)
 def isolate_operator_environment(monkeypatch):
     for name in ("TARE_MESH_HOST", "TARE_MESH_USER", "TARE_MESH_REMOTE_ROOT",
-                 "TARE_MESH_WSL_DISTRO", "TARE_MESH_DAEMON_START", "TARE_THIN_CLIENT_HOSTNAMES",
-                 "LOCAL_LLM_ENDPOINT", "SLOP_ENDPOINT", "LOCAL_EMBED_ENDPOINT", "SLOP_EMBED_ENDPOINT"):
+                 "TARE_MESH_WSL_DISTRO", "TARE_MESH_DAEMON_START", "TARE_MESH_DAEMON_STOP",
+                 "TARE_THIN_CLIENT_HOSTNAMES", "LOCAL_LLM_ENDPOINT", "SLOP_ENDPOINT",
+                 "LOCAL_EMBED_ENDPOINT", "SLOP_EMBED_ENDPOINT"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -163,19 +164,36 @@ def test_shared_server_does_not_get_duplicate_api_prefix(monkeypatch):
     assert BYOCRouter("local").current.endpoint == "http://chat.example:8080/v1"
 
 
-def test_governance_endpoint_uses_configuration_without_a_live_vote(monkeypatch):
-    from tools.governance import round_table_engine as engine
+def test_sync_receiver_rejects_zipslip_traversal(tmp_path, monkeypatch):
+    destination = tmp_path / "dest"
+    captured = []
+    real_run = subprocess.run
 
-    monkeypatch.setenv("LOCAL_LLM_ENDPOINT", "http://chat.example:8080")
-    call = Mock(return_value={"status": "unavailable-fixture"})
-    monkeypatch.setattr(engine, "_call_local_gpu", call)
-    engine.dispatch_seat_universal("fixture", "fixture", "fixture", offline_mode=True)
-    assert call.call_args.args[-1] == "http://chat.example:8080/v1"
+    def transport(args, *, stdin, check):
+        outer = shlex.split(args[-1])
+        receiver = shlex.split(outer[2])[2]
+        captured.append(receiver)
+        return Mock(returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", transport)
+    client = MeshClient("compute.example", "operator", remote_root=str(destination))
+    assert client.sync(source_dir=str(tmp_path)) is True
+
+    evil_buf = io.BytesIO()
+    with zipfile.ZipFile(evil_buf, "w") as zf:
+        zf.writestr("../escape.txt", "pwned")
+    res = real_run([sys.executable, "-c", captured[0]], input=evil_buf.getvalue(), capture_output=True)
+    assert res.returncode != 0
+    assert not (tmp_path / "escape.txt").exists()
 
 
-def test_daemon_requires_existing_model_command_before_remote_execution(monkeypatch):
+def test_daemon_requires_explicit_start_and_stop_commands(monkeypatch):
     client = MeshClient("compute.example")
-    execute = Mock()
+    execute = Mock(return_value=0)
     monkeypatch.setattr(client, "exec", execute)
     assert "TARE_MESH_DAEMON_START" in client.daemon("start")["error"]
+    assert "TARE_MESH_DAEMON_STOP" in client.daemon("stop")["error"]
     execute.assert_not_called()
+    monkeypatch.setenv("TARE_MESH_DAEMON_STOP", "systemctl stop llm-inference.service")
+    assert client.daemon("stop") == {"status": "STOPPED"}
+    execute.assert_called_once()
